@@ -1,6 +1,7 @@
 """Local, single-worker autonomous runtime. Python 3.11+, stdlib only."""
 import os, sqlite3, json, time, urllib.request, urllib.parse, argparse
 from datetime import datetime, timezone
+import management
 REPOS=("venturestudio","smartprobonoip","MeetopiaAPP","ChessUniverseV2","theRounders","show-your-hand")
 def db(path):
     c=sqlite3.connect(path, timeout=30)
@@ -8,6 +9,7 @@ def db(path):
     CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at REAL, task_id INTEGER, event TEXT, detail TEXT);
     CREATE TABLE IF NOT EXISTS control(key TEXT PRIMARY KEY,value TEXT);
     INSERT OR IGNORE INTO control VALUES('paused','0');""")
+    management.init(c)
     return c
 def event(c,i,name,detail=""):
     c.execute("INSERT INTO events(at,task_id,event,detail) VALUES(?,?,?,?)",(time.time(),i,name,detail))
@@ -34,7 +36,7 @@ def tick(c,handler=review,now=None):
     c.execute("BEGIN IMMEDIATE")
     if c.execute("SELECT value FROM control WHERE key='paused'").fetchone()[0]=="1":
         c.commit(); return False
-    row=c.execute("SELECT id,repo,attempts FROM tasks WHERE state='queued' AND next_at<=? ORDER BY slot DESC,id LIMIT 1",(now,)).fetchone()
+    row=c.execute("SELECT t.id,t.repo,t.attempts FROM tasks t JOIN assignments a ON a.task_id=t.id JOIN agents g ON g.id=a.agent_id WHERE t.state='queued' AND t.next_at<=? AND g.enabled=1 ORDER BY t.slot DESC,a.priority DESC,t.id LIMIT 1",(now,)).fetchone()
     if not row: c.commit(); return False
     i,repo,attempts=row
     c.execute("UPDATE tasks SET state='running',attempts=attempts+1,next_at=? WHERE id=?",(now+120,i))
@@ -55,13 +57,15 @@ def main():
     if a.command in ("pause","resume"):
         c.execute("UPDATE control SET value=? WHERE key='paused'",("1" if a.command=="pause" else "0",)); c.commit(); return
     if a.command=="status":
-        print(json.dumps({"paused":c.execute("SELECT value FROM control WHERE key='paused'").fetchone()[0],"tasks":c.execute("SELECT state,count(*) FROM tasks GROUP BY state").fetchall(),"recent":c.execute("SELECT repo,state,evidence FROM tasks ORDER BY id DESC LIMIT 6").fetchall()},indent=2)); return
+        print(json.dumps({"management":management.report(c),"paused":c.execute("SELECT value FROM control WHERE key='paused'").fetchone()[0],"tasks":c.execute("SELECT state,count(*) FROM tasks GROUP BY state").fetchall(),"recent":c.execute("SELECT repo,state,evidence FROM tasks ORDER BY id DESC LIMIT 6").fetchall()},indent=2)); return
     while True:
         now=time.time()
         # Recover interrupted work after lease expires; run only one worker.
         c.execute("UPDATE tasks SET state=CASE WHEN attempts>=3 THEN 'failed' ELSE 'queued' END WHERE state='running' AND next_at<=?",(now,)); c.commit()
         schedule(c,now)
+        management.delegate(c)
         tick(c)
+        management.reconcile(c)
         if a.command=="once": break
         time.sleep(10)
 if __name__=="__main__": main()
