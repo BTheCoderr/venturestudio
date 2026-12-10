@@ -2,6 +2,7 @@
 import os, sqlite3, json, time, urllib.request, urllib.parse, argparse
 from datetime import datetime, timezone
 import management
+import planner
 REPOS=("venturestudio","smartprobonoip","MeetopiaAPP","ChessUniverseV2","theRounders","show-your-hand")
 def db(path):
     c=sqlite3.connect(path, timeout=30)
@@ -10,6 +11,7 @@ def db(path):
     CREATE TABLE IF NOT EXISTS control(key TEXT PRIMARY KEY,value TEXT);
     INSERT OR IGNORE INTO control VALUES('paused','0');""")
     management.init(c)
+    planner.init(c)
     return c
 def event(c,i,name,detail=""):
     c.execute("INSERT INTO events(at,task_id,event,detail) VALUES(?,?,?,?)",(time.time(),i,name,detail))
@@ -57,7 +59,7 @@ def main():
     if a.command in ("pause","resume"):
         c.execute("UPDATE control SET value=? WHERE key='paused'",("1" if a.command=="pause" else "0",)); c.commit(); return
     if a.command=="status":
-        print(json.dumps({"management":management.report(c),"paused":c.execute("SELECT value FROM control WHERE key='paused'").fetchone()[0],"tasks":c.execute("SELECT state,count(*) FROM tasks GROUP BY state").fetchall(),"recent":c.execute("SELECT repo,state,evidence FROM tasks ORDER BY id DESC LIMIT 6").fetchall()},indent=2)); return
+        print(json.dumps({"plans":c.execute("SELECT slot,state,detail FROM plans ORDER BY slot DESC LIMIT 10").fetchall(),"proposals":c.execute("SELECT id,repo,kind,rationale,state FROM proposals ORDER BY id DESC LIMIT 20").fetchall(),"management":management.report(c),"paused":c.execute("SELECT value FROM control WHERE key='paused'").fetchone()[0],"tasks":c.execute("SELECT state,count(*) FROM tasks GROUP BY state").fetchall(),"recent":c.execute("SELECT repo,state,evidence FROM tasks ORDER BY id DESC LIMIT 6").fetchall()},indent=2)); return
     while True:
         now=time.time()
         # Recover interrupted work after lease expires; run only one worker.
@@ -66,6 +68,7 @@ def main():
         management.delegate(c)
         tick(c)
         management.reconcile(c)
+        if os.getenv('OLLAMA_MODEL'): planner.plan(c)
         if a.command=="once": break
         time.sleep(10)
 if __name__=="__main__": main()
