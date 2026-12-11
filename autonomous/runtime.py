@@ -3,6 +3,7 @@ import os, sqlite3, json, time, urllib.request, urllib.parse, argparse
 from datetime import datetime, timezone
 import management
 import planner
+import policy
 REPOS=("venturestudio","smartprobonoip","MeetopiaAPP","ChessUniverseV2","theRounders","show-your-hand")
 def db(path):
     c=sqlite3.connect(path, timeout=30)
@@ -20,6 +21,7 @@ def schedule(c,now):
         c.execute("INSERT OR IGNORE INTO tasks(kind,repo,slot) VALUES('repo_review',?,?)",(repo,int(now//3600)))
     c.commit()
 def github(repo,resource):
+    policy.require(policy.Request(action='monitor_infrastructure'))
     if repo not in REPOS or resource not in ("","/pulls?state=open&per_page=10","/issues?state=open&per_page=10"):
         raise ValueError("not allowlisted")
     url="https://api.github.com/repos/BTheCoderr/"+urllib.parse.quote(repo,safe="")+resource
